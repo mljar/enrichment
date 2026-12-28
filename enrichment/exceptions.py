@@ -12,12 +12,16 @@ class EnrichmentError(RuntimeError):
         self,
         message: str,
         *,
+        partial_result: Any = None,
+        report: Any = None,
         index: Any = None,
         input_data: Optional[Mapping[str, Any]] = None,
         provider: Optional[str] = None,
         model: Optional[str] = None,
     ) -> None:
         super().__init__(message)
+        self.partial_result = partial_result
+        self.report = report
         self.index = index
         self.input_data = dict(input_data) if input_data is not None else None
         self.provider = provider

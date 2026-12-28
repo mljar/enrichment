@@ -173,7 +173,12 @@ OpenAI batch limits: up to 50,000 unique rows and 200 MB per batch.
 
 ## When something goes wrong
 
-Network problems happen. `enrichment` handles the common ones for you: rate limits (HTTP 429), timeouts, and temporary server errors are retried automatically with a growing wait time.
+The retry policy depends on the provider. Studio retries explicit temporary
+rejections, respects retry delays up to 60 seconds and stops on authentication
+or quota failures. An uncertain connection failure is never automatically replayed.
+For interactive failures, catch `EnrichmentError` and inspect `exc.partial_result`
+and `exc.report` to recover rows already collected. These fields are `None`
+when the failure occurred before a result was available.
 
 **Empty rows** are skipped and get `pd.NA` — no API call, no cost.
 
@@ -228,7 +233,25 @@ Note that `enrich()` now returns **two** things, so you need two variables on th
 
 ---
 
-## Choosing the model
+## Using MLJAR Studio
+
+In Studio notebooks with provider discovery enabled, choose your AI provider
+in **Settings** and use the same `enrich()` example above. Leave `provider`,
+`api_key` and `model` unset. The first call connects to Studio. Each call checks
+the current selection, so you can switch providers between runs in one kernel.
+
+Only the instructions and selected input columns go to the configured AI
+provider. Try a small sample before processing a large table. Studio sends
+one interactive request per distinct nonempty input, which can incur usage
+charges. Its interactive adapter does not support `use_batch=True`.
+
+If you change AI destinations during a run, Studio stops submitting new rows
+to the provider. Requests already in flight may finish. Check the selection
+before rerunning. A connection failure never switches to another provider.
+Explicit providers, explicit API keys and registered integrations retain
+their normal precedence.
+
+## Choosing the model outside Studio
 
 The default OpenAI model is `gpt-5-nano`. It is fast and cheap, and it's a good fit for sorting and extracting data — which is most of what people use this for.
 

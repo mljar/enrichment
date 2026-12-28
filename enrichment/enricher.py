@@ -99,48 +99,52 @@ def enrich(
         api_key=api_key,
         model=model,
     )
-    prepared_work = _prepare_work(df, selected_cols)
-    work_items, _ = prepared_work
-    should_use_batch = use_batch is True or (
-        use_batch is None
-        and isinstance(selected_provider, BatchProvider)
-        and len(work_items) >= AUTO_BATCH_THRESHOLD
-    )
-    if should_use_batch:
-        if not isinstance(selected_provider, BatchProvider):
-            raise TypeError(
-                f"Provider '{selected_provider.name}' does not support "
-                "provider-side batches."
-            )
-        # Import locally to avoid a module cycle around shared input validation.
-        # Users still get the same synchronous DataFrame result.
-        from .batch import _enrich_batch
+    try:
+        prepared_work = _prepare_work(df, selected_cols)
+        work_items, _ = prepared_work
+        should_use_batch = use_batch is True or (
+            use_batch is None
+            and isinstance(selected_provider, BatchProvider)
+            and len(work_items) >= AUTO_BATCH_THRESHOLD
+        )
+        if should_use_batch:
+            if not isinstance(selected_provider, BatchProvider):
+                raise TypeError(
+                    f"Provider '{selected_provider.name}' does not support "
+                    "provider-side batches."
+                )
+            # Import locally to avoid a module cycle around shared input validation.
+            # Users still get the same synchronous DataFrame result.
+            from .batch import _enrich_batch
 
-        return _enrich_batch(
+            return _enrich_batch(
+                df,
+                output_col=output_col,
+                prompt=prompt,
+                model=model,
+                show_progress=show_progress,
+                input_cols=selected_cols,
+                provider=selected_provider,
+                on_error=on_error,
+                return_report=return_report,
+                _prepared_work=prepared_work,
+            )
+
+        enriched, report = run_enrichment(
             df,
+            input_cols=selected_cols,
             output_col=output_col,
             prompt=prompt,
+            provider=selected_provider,
             model=model,
             show_progress=show_progress,
-            input_cols=selected_cols,
-            provider=selected_provider,
+            max_concurrency=max_concurrency,
+            max_retries=max_retries,
+            retry_base_delay=retry_base_delay,
             on_error=on_error,
-            return_report=return_report,
-            _prepared_work=prepared_work,
+            prepared_work=prepared_work,
         )
-
-    enriched, report = run_enrichment(
-        df,
-        input_cols=selected_cols,
-        output_col=output_col,
-        prompt=prompt,
-        provider=selected_provider,
-        model=model,
-        show_progress=show_progress,
-        max_concurrency=max_concurrency,
-        max_retries=max_retries,
-        retry_base_delay=retry_base_delay,
-        on_error=on_error,
-        prepared_work=prepared_work,
-    )
-    return (enriched, report) if return_report else enriched
+        return (enriched, report) if return_report else enriched
+    finally:
+        if provider is None and selected_provider.operation_scoped:
+            selected_provider.close()

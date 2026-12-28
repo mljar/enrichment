@@ -59,6 +59,13 @@ def resolve_provider(
         if _providers:
             return max(_providers.values(), key=lambda item: item.priority).provider
 
+    # A Studio kernel must never fall through to a different AI destination
+    # when its server is unavailable or the selected provider is misconfigured.
+    if "MLJAR_STUDIO_ENRICHMENT" in os.environ:
+        from .studio import adapter
+
+        return adapter(os.environ["MLJAR_STUDIO_ENRICHMENT"]).for_operation(model)
+
     if MLJARProvider.runtime_token_available():
         return MLJARProvider()
 

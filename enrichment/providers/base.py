@@ -18,10 +18,16 @@ class Provider(ABC):
 
     name = "provider"
     default_model: Optional[str] = None
+    # True only for handles allocated by the resolver for a single enrich call.
+    operation_scoped = False
 
     @abstractmethod
     def complete(self, request: CompletionRequest) -> CompletionResult:
         """Return one enrichment result."""
+
+    def progress(self, report):
+        """Optionally provide an in-place progress display for this operation."""
+        return None
 
     def close(self) -> None:
         """Release provider resources owned by the provider, if any."""

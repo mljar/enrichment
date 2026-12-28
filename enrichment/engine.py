@@ -154,12 +154,19 @@ def run_enrichment(
 
     results: List[Any] = [pd.NA] * len(df)
     cancelled = Event()
-    progress = tqdm(total=len(df), desc="Enriching", disable=not show_progress)
+    progress = provider.progress(report) if show_progress and provider.operation_scoped else None
+    if progress is None:
+        progress = tqdm(total=len(df), desc="Enriching", disable=not show_progress)
     progress.update(len(skipped_positions))
 
     worker_count = min(max_concurrency, max(1, len(work_items)))
     executor = ThreadPoolExecutor(max_workers=worker_count)
     futures: Dict[Future[_WorkOutcome], _WorkItem] = {}
+    def result_frame():
+        enriched = df.copy()
+        enriched[output_col] = pd.Series(results, index=enriched.index, dtype="object")
+        return enriched
+
     try:
         for item in work_items:
             request = CompletionRequest(
@@ -210,20 +217,25 @@ def run_enrichment(
                             f"Enrichment failed for DataFrame index {row_label!r} "
                             f"using provider '{provider.name}': {error}"
                         ),
+                        partial_result=result_frame(),
+                        report=report,
                         index=row_label,
                         input_data=item.input_data,
                         provider=provider.name,
                         model=model or provider.default_model,
                     ) from error
             progress.update(len(item.positions))
+    except BaseException:
+        # Interrupt the remote queue before waiting for worker threads. A running
+        # HTTP request may be queued at Studio and may not have reached the AI yet.
+        cancelled.set()
+        if provider.operation_scoped:
+            provider.close()
+        raise
     finally:
         cancelled.set()
         executor.shutdown(wait=True, cancel_futures=True)
         progress.close()
         report.elapsed_seconds = time.monotonic() - started
 
-    enriched = df.copy()
-    enriched[output_col] = pd.Series(
-        results, index=enriched.index, dtype="object"
-    )
-    return enriched, report
+    return result_frame(), report
