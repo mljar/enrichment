@@ -20,6 +20,8 @@ class Provider(ABC):
     default_model: Optional[str] = None
     # True only for handles allocated by the resolver for a single enrich call.
     operation_scoped = False
+    # Optional one-shot recovery owned by a notebook's local transport.
+    recovery = None
 
     @abstractmethod
     def complete(self, request: CompletionRequest) -> CompletionResult:

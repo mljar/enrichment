@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock, Timer
 from typing import Optional
 
 import httpx
@@ -33,6 +35,40 @@ _ERRORS = {
 }
 
 
+class _RetryBuffer:
+    """Keep one interrupted operation's completed values in this kernel only."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.pending = self.expiry = None
+
+    def take(self, key):
+        with self.lock:
+            pending, self.pending = self.pending, None
+            if self.expiry:
+                self.expiry.cancel()
+                self.expiry = None
+            return pending[1] if pending and pending[0] == key else {}
+
+    def remember(self, key, values):
+        if not values or len(values) > 10000 or sum(map(len, values.values())) > 2_000_000:
+            return
+        entry = (key, values)
+
+        def expire():
+            with self.lock:
+                if self.pending is entry:
+                    self.pending = self.expiry = None
+
+        with self.lock:
+            if self.expiry:
+                self.expiry.cancel()
+            self.pending = entry
+            self.expiry = Timer(300, expire)
+            self.expiry.daemon = True
+            self.expiry.start()
+
+
 class StudioAdapter:
     """One local connection pool per kernel, never a cached provider selection."""
 
@@ -47,6 +83,7 @@ class StudioAdapter:
         except (OSError, ValueError, TypeError, KeyError):
             raise ProviderConfigurationError(_UNAVAILABLE) from None
         self._url = f"http://127.0.0.1:{port}{base.rstrip('/')}/api/ai/enrichment"
+        self.recovery = _RetryBuffer()
         self._client = httpx.Client(
             trust_env=False, follow_redirects=False,
             headers={"Authorization": f"Bearer {secret}"},
@@ -106,6 +143,15 @@ class StudioProvider(Provider):
         self._closed = False
         self.name = info["provider"]
         self.default_model = None if self.name == "mljar" else info.get("model")
+        self._selection = info.get("selection")
+        if self._selection:
+            self.recovery = transport.recovery
+
+    def recovery_key(self, prompt, output_col, items):
+        digest = hashlib.sha256(json.dumps([prompt, output_col]).encode())
+        for item in items:
+            digest.update(json.dumps([item.input_data, item.positions], default=str).encode())
+        return self._selection, self.name, self.default_model, digest.digest()
 
     def complete(self, request: CompletionRequest) -> CompletionResult:
         if request.model is not None and request.model != self.default_model:

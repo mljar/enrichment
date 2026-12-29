@@ -153,6 +153,12 @@ def run_enrichment(
     report.skipped = len(skipped_positions)
 
     results: List[Any] = [pd.NA] * len(df)
+    recovery = provider.recovery if provider.operation_scoped else None
+    recovered = {}
+    if recovery is not None:
+        key = provider.recovery_key(prompt, output_col, work_items)
+        recovered = recovery.take(key)
+    interrupted = False
     cancelled = Event()
     progress = provider.progress(report) if show_progress and provider.operation_scoped else None
     if progress is None:
@@ -169,6 +175,13 @@ def run_enrichment(
 
     try:
         for item in work_items:
+            if item.positions[0] in recovered:
+                for position in item.positions:
+                    results[position] = recovered[item.positions[0]]
+                report.completed += len(item.positions)
+                report.reused += len(item.positions)
+                progress.update(len(item.positions))
+                continue
             request = CompletionRequest(
                 instructions=prompt,
                 input_data=item.input_data,
@@ -208,6 +221,7 @@ def run_enrichment(
                 report.failed += len(item.positions)
                 report.errors.append(failure)
                 if on_error == "raise":
+                    interrupted = True
                     cancelled.set()
                     for pending in futures:
                         pending.cancel()
@@ -236,6 +250,15 @@ def run_enrichment(
         cancelled.set()
         executor.shutdown(wait=True, cancel_futures=True)
         progress.close()
+        if interrupted and recovery is not None:
+            # A request already in flight can finish while the queue closes.
+            # Include those receipts as well, without billing their usage twice.
+            for future, item in futures.items():
+                if not future.cancelled() and future.exception() is None:
+                    result = future.result().result
+                    if result is not None:
+                        recovered[item.positions[0]] = result.content
+            recovery.remember(key, recovered)
         report.elapsed_seconds = time.monotonic() - started
 
     return result_frame(), report

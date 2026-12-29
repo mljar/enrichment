@@ -245,6 +245,15 @@ provider. Try a small sample before processing a large table. Studio sends
 one interactive request per distinct nonempty input, which can incur usage
 charges. Its interactive adapter does not support `use_batch=True`.
 
+If enrichment raises a row error, Studio can reuse completed results on the
+next identical call in the same notebook kernel. This requires the same AI
+destination and credentials, prompt, output column and ordered input values.
+The kernel keeps one incomplete result in memory for up to five minutes,
+limited to 10,000 distinct inputs and two million output characters.
+Changing tasks discards that result. A normal rerun after success always
+starts fresh. With `return_report=True`, `report.reused` counts rows filled
+from the previous attempt. Their token usage belongs to the original call.
+
 If you change AI destinations during a run, Studio stops submitting new rows
 to the provider. Requests already in flight may finish. Check the selection
 before rerunning. A connection failure never switches to another provider.

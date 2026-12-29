@@ -83,6 +83,7 @@ class EnrichmentReport:
     batch_id: Optional[str] = None
     batch_status: Optional[str] = None
     errors: List[EnrichmentFailure] = field(default_factory=list)
+    reused: int = 0
 
     def add_usage(self, result: CompletionResult) -> None:
         """Add token usage when the provider reports it."""

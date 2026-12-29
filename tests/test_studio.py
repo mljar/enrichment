@@ -218,3 +218,104 @@ def test_progress_replaces_initial_display_with_final_counts():
     assert "10/10" in data["text/plain"]
     assert "1 failed" in data["text/plain"]
     assert data["application/vnd.mljar.enrichment+json"] == {"done": 10, "total": 10}
+
+
+@pytest.mark.parametrize("change", ["none", "provider", "model", "credential", "prompt", "data", "order", "output", "expired"])
+def test_studio_recovers_completed_rows_only_for_an_identical_retry(local, monkeypatch, change):
+    from enrichment.providers.studio import adapter
+
+    transport = adapter(os.environ["MLJAR_STUDIO_ENRICHMENT"])
+    rows = []
+    opened = {"operation": "abc", "provider": "openai", "selection": "first", "model": "demo"}
+
+    def post(action, **fields):
+        if action == "open":
+            return opened.copy()
+        if action == "row":
+            item = fields["input_data"]["text"]
+            rows.append(item)
+            if item == "b" and rows.count("b") == 1:
+                return {"content": ""}
+            return {"content": item.upper(), "input_tokens": 1}
+        assert action == "close"
+        return {}
+
+    monkeypatch.setattr(transport, "post", post)
+    kwargs = dict(input_col="text", output_col="result", prompt="Capitalize.", max_concurrency=1,
+                  show_progress=False, return_report=True)
+    df = pd.DataFrame({"text": ["a", "a", "b"]})
+    with pytest.raises(EnrichmentError):
+        enrich(df, **kwargs)
+    assert rows == ["a", "b"]
+    assert transport.recovery.pending
+    if change == "provider":
+        opened["provider"] = "openrouter"
+    elif change == "model":
+        opened["model"] = "new-model"
+    elif change == "credential":
+        opened["selection"] = "second"
+    elif change == "prompt":
+        kwargs["prompt"] = "Uppercase."
+    elif change == "data":
+        df.loc[2, "text"] = "c"
+    elif change == "order":
+        df = df.iloc[::-1]
+    elif change == "output":
+        kwargs["output_col"] = "label"
+    elif change == "expired":
+        timer = transport.recovery.expiry
+        timer.cancel()
+        timer.function()
+    result, report = enrich(df, **kwargs)
+    assert not transport.recovery.pending
+    assert result[kwargs["output_col"]].tolist() == df.text.str.upper().tolist()
+    assert report.completed == 3 and not report.failed
+    assert report.reused == (2 if change == "none" else 0)
+    assert report.input_tokens == (1 if change == "none" else 2)
+    assert len(rows) == (3 if change == "none" else 4)
+    if change == "none":
+        assert rows == ["a", "b", "b"]
+        # A normal rerun of a completed task always does fresh work.
+        _, again = enrich(df, **kwargs)
+        assert not again.reused and rows[-2:] == ["a", "b"]
+
+
+def test_studio_retry_includes_requests_completed_during_shutdown(local, monkeypatch):
+    from collections import Counter
+    from threading import Event, Lock
+
+    from enrichment.providers.studio import adapter
+
+    transport = adapter(os.environ["MLJAR_STUDIO_ENRICHMENT"])
+    closed = Event()
+    lock = Lock()
+    sent = Counter()
+    operations = []
+
+    def post(action, **fields):
+        if action == "open":
+            operations.append(action)
+            return {"operation": str(len(operations)), "provider": "mljar", "selection": "current"}
+        if action == "close":
+            closed.set()
+            return {}
+        value = fields["input_data"]["text"]
+        with lock:
+            sent[value] += 1
+        if fields["operation"] == "1":
+            if value == "bad":
+                return {"content": ""}
+            # Let this completion arrive after the failed operation is closed.
+            assert closed.wait(5)
+        return {"content": value.upper()}
+
+    monkeypatch.setattr(transport, "post", post)
+    df = pd.DataFrame({"text": ["first", "bad", "first", "last"]})
+    kwargs = dict(input_col="text", output_col="result", prompt="Capitalize.", max_concurrency=2,
+                  show_progress=False, return_report=True)
+    with pytest.raises(EnrichmentError):
+        enrich(df, **kwargs)
+    result, report = enrich(df, **kwargs)
+    assert result.result.tolist() == ["FIRST", "BAD", "FIRST", "LAST"]
+    assert report.reused >= 2
+    assert sent == {"first": 1, "bad": 2, "last": 1}
